@@ -216,6 +216,9 @@ function sanitizeSave(raw: unknown): SaveData {
 
 let latestSaveSnapshot: SaveData | null = null;
 let pendingSavePromise: Promise<void> | null = null;
+let hasLoadedSave = false;
+let inFlightLoad: Promise<SaveData> | null = null;
+let lastSavedCloudJson: string | null = null;
 
 function serializeSaveForCloud(save: SaveData): string {
   const clean = sanitizeSave(save);
@@ -235,66 +238,91 @@ function serializeSaveForCloud(save: SaveData): string {
 }
 
 export async function loadSave(): Promise<SaveData> {
-  if (ytPlayables.isInPlayablesEnv()) {
+  if (inFlightLoad) return inFlightLoad;
+  inFlightLoad = (async (): Promise<SaveData> => {
     try {
-      const raw = await ytPlayables.loadData(2500);
-      if (raw) {
-        const loaded = sanitizeSave(JSON.parse(raw));
-        latestSaveSnapshot = loaded;
-        return loaded;
+      if (ytPlayables.isInPlayablesEnv()) {
+        try {
+          const raw = await ytPlayables.loadData(2500);
+          if (raw) {
+            const loaded = sanitizeSave(JSON.parse(raw));
+            latestSaveSnapshot = loaded;
+            lastSavedCloudJson = serializeSaveForCloud(loaded);
+            return loaded;
+          }
+        } catch {
+          ytPlayables.logWarning();
+        }
+        const fallback = sanitizeSave(structuredClone(DEFAULT_SAVE));
+        latestSaveSnapshot = fallback;
+        return fallback;
       }
-    } catch {
-      ytPlayables.logWarning();
-    }
-    const fallback = sanitizeSave(structuredClone(DEFAULT_SAVE));
-    latestSaveSnapshot = fallback;
-    return fallback;
-  }
 
-  const pf = window.pillowfort?.storage;
-  if (pf) {
-    try {
-      const data = await Promise.race([
-        pf.get<unknown>(STORAGE_KEY, null),
-        new Promise<null>((resolve) => setTimeout(() => resolve(null), 600)),
-      ]);
-      if (data) {
-        const loaded = sanitizeSave(data);
-        latestSaveSnapshot = loaded;
-        return loaded;
+      const pf = window.pillowfort?.storage;
+      if (pf) {
+        try {
+          const data = await Promise.race([
+            pf.get<unknown>(STORAGE_KEY, null),
+            new Promise<null>((resolve) => setTimeout(() => resolve(null), 600)),
+          ]);
+          if (data) {
+            const loaded = sanitizeSave(data);
+            latestSaveSnapshot = loaded;
+            return loaded;
+          }
+        } catch {
+          // Fall through to localStorage / defaults
+        }
       }
-    } catch {
-      // Fall through to localStorage / defaults
-    }
-  }
 
-  try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
-    if (raw) {
-      const loaded = sanitizeSave(JSON.parse(raw));
-      latestSaveSnapshot = loaded;
-      return loaded;
+      try {
+        const raw = window.localStorage.getItem(STORAGE_KEY);
+        if (raw) {
+          const loaded = sanitizeSave(JSON.parse(raw));
+          latestSaveSnapshot = loaded;
+          return loaded;
+        }
+      } catch {
+        if (memFallback.has(STORAGE_KEY)) {
+          const loaded = sanitizeSave(memFallback.get(STORAGE_KEY));
+          latestSaveSnapshot = loaded;
+          return loaded;
+        }
+      }
+      const fallback = sanitizeSave(structuredClone(DEFAULT_SAVE));
+      latestSaveSnapshot = fallback;
+      return fallback;
+    } finally {
+      hasLoadedSave = true;
+      inFlightLoad = null;
     }
-  } catch {
-    if (memFallback.has(STORAGE_KEY)) {
-      const loaded = sanitizeSave(memFallback.get(STORAGE_KEY));
-      latestSaveSnapshot = loaded;
-      return loaded;
-    }
-  }
-  const fallback = sanitizeSave(structuredClone(DEFAULT_SAVE));
-  latestSaveSnapshot = fallback;
-  return fallback;
+  })();
+  return inFlightLoad;
 }
 
 export async function persistSave(save: SaveData): Promise<void> {
+  if (ytPlayables.isInPlayablesEnv() && !hasLoadedSave) {
+    if (inFlightLoad) {
+      await inFlightLoad;
+    } else {
+      return;
+    }
+  }
+
   const clean = sanitizeSave(save);
   latestSaveSnapshot = clean;
   memFallback.set(STORAGE_KEY, clean);
 
   if (ytPlayables.isInPlayablesEnv()) {
     const json = serializeSaveForCloud(clean);
-    const task = ytPlayables.saveData(json).then(() => undefined);
+    if (json === lastSavedCloudJson) {
+      return;
+    }
+    const task = ytPlayables.saveData(json).then((ok) => {
+      if (ok) {
+        lastSavedCloudJson = json;
+      }
+    });
     pendingSavePromise = task;
     await task;
     return;

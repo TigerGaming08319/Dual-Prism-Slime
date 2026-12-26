@@ -883,7 +883,7 @@ class DualPrismSlimeGame {
     this.recordNewUnlocks(unlocked);
     this.checkAndNotifyCoopAchievements(false);
     void persistSave(this.saveData);
-    void ytPlayables.sendScore(newScore);
+    void ytPlayables.sendScore(this.saveData.bestScore);
 
     this.hud.showGameOver(
       newScore,
@@ -947,7 +947,7 @@ class DualPrismSlimeGame {
     const fontsReady = document.fonts?.ready
       ? Promise.race([
           document.fonts.ready.catch(() => undefined),
-          new Promise<void>((resolve) => setTimeout(resolve, 2000)),
+          new Promise<void>((resolve) => setTimeout(resolve, 500)),
         ])
       : Promise.resolve();
 
@@ -965,11 +965,13 @@ class DualPrismSlimeGame {
       this.hud.applyLocalization();
     });
 
+    // Load sky backdrop asynchronously so it doesn't delay gameReady() past the 5s target
+    void this.setupSkyBackdrop();
+
     await Promise.all([
       fontsReady,
       savePromise,
       langPromise,
-      this.setupSkyBackdrop(),
       this.course.initAssets(this.renderer.capabilities.getMaxAnisotropy()),
     ]);
 
@@ -1316,7 +1318,7 @@ class DualPrismSlimeGame {
     this.checkAndNotifyCoopAchievements(false);
     const lbPlacement = this.saveCoopRunToLeaderboard();
     void persistSave(this.saveData);
-    void ytPlayables.sendScore(totalScore);
+    void ytPlayables.sendScore(this.saveData.bestScore);
 
     this.audio.stopGravityWellPitch();
     this.audio.playCoopVictoryFanfare();
@@ -2086,7 +2088,7 @@ class DualPrismSlimeGame {
       coopPlacement = this.saveCoopRunToLeaderboard();
     }
     void persistSave(this.saveData);
-    void ytPlayables.sendScore(finalScore);
+    void ytPlayables.sendScore(this.saveData.bestScore);
 
     const canRevive = !this.revivedThisRun;
     const canDouble = !this.doubledScoreThisRun && finalScore > 0;
